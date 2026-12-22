@@ -154,7 +154,7 @@ function toast(msg) {
   clearTimeout(t._timer);
   t._timer = setTimeout(() => t.classList.remove("show"), 2200);
 }
-const APP_VER = "v49";
+const APP_VER = "v50";
 try {
   const av = document.querySelector("#appVer");
   if (av) av.textContent = "الإصدار " + APP_VER;
@@ -1499,7 +1499,7 @@ function clientActionsHtml(id) {
       <button class="btn btn-primary" onclick="closeSheet();showClientDetail('${id}')">${ico("users")} فتح بطاقة العميل</button>
       <button class="btn btn-dark" onclick="showLedgerModal('${id}')">📒 بند مديونية</button>
       <button class="btn btn-green" onclick="closeSheet();sendClientWhatsApp('${id}')">${ico("send")} واتساب</button>
-      <button class="btn btn-dark" onclick="closeSheet();exportClientPDF('${id}')">${ico("file")} PDF</button>
+      <button class="btn btn-dark" onclick="exportClientPDF('${id}')">${ico("file")} PDF</button>
       <button class="btn btn-dark" onclick="showClientModal('${id}')">✏️ بيانات العميل</button>
       <button class="btn btn-danger" onclick="closeSheet();delClient('${id}')">🗑️ حذف</button>
     </div>
