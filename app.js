@@ -34,7 +34,19 @@ function migrate(d) {
     const c = b.clients.find(x => x.id === o.clientId);
     o.client = o.client || (c ? c.name : "عميل");
   });
-  b.payments.forEach(p => { p.id = p.id || uid(); p.amount = Number(p.amount) || 0; p.date = p.date || todayStr(); p.orderId = p.orderId || ""; });
+  b.payments.forEach(p => {
+    p.id = p.id || uid(); p.amount = Number(p.amount) || 0; p.date = p.date || todayStr(); p.orderId = p.orderId || "";
+    if (Array.isArray(p.allocations)) {
+      p.allocations = p.allocations.filter(a => a && a.orderId).map(a => ({ orderId: String(a.orderId), amount: Number(a.amount) || 0 }));
+    } else {
+      p.allocations = [];
+    }
+    if (!p.clientId) {
+      const firstOid = p.orderId || (p.allocations[0] ? p.allocations[0].orderId : "");
+      const linked = firstOid ? b.orders.find(o => o.id === firstOid) : null;
+      p.clientId = (linked && linked.clientId) || byName[(p.client || "").trim()] || "";
+    }
+  });
   b.ledger.forEach(l => { l.id = l.id || uid(); l.amount = Number(l.amount) || 0; l.paid = Number(l.paid) || 0; l.date = l.date || todayStr(); });
   b.bookings.forEach(x => { x.id = x.id || uid(); x.date = x.date || todayStr(); x.done = !!x.done; });
   b.photographerDues.forEach(x => { x.id = x.id || uid(); x.amount = Number(x.amount) || 0; x.date = x.date || todayStr(); });
@@ -142,7 +154,7 @@ function toast(msg) {
   clearTimeout(t._timer);
   t._timer = setTimeout(() => t.classList.remove("show"), 2200);
 }
-const APP_VER = "v47";
+const APP_VER = "v48";
 try {
   const av = document.querySelector("#appVer");
   if (av) av.textContent = "الإصدار " + APP_VER;
@@ -208,8 +220,26 @@ function filtered(kind) {
 function totals(kind) {
   return filtered(kind).reduce((s, x) => s + (Number(x.amount) || 0), 0);
 }
-function paidForOrder(id) {
-  return state.payments.filter(p => p.orderId === id).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+function paymentOrderIds(p) {
+  if (!p) return [];
+  if (Array.isArray(p.allocations) && p.allocations.length) {
+    return [...new Set(p.allocations.map(a => a.orderId).filter(Boolean))];
+  }
+  return p.orderId ? [p.orderId] : [];
+}
+function paidForOrder(id, excludePayId) {
+  let sum = 0;
+  for (const p of state.payments) {
+    if (excludePayId && p.id === excludePayId) continue;
+    if (Array.isArray(p.allocations) && p.allocations.length) {
+      for (const a of p.allocations) {
+        if (a.orderId === id) sum += Number(a.amount) || 0;
+      }
+    } else if (p.orderId === id) {
+      sum += Number(p.amount) || 0;
+    }
+  }
+  return sum;
 }
 function clientById(id) {
   return state.clients.find(c => c.id === id) || null;
@@ -512,7 +542,13 @@ function renderOrders() {
 function renderPayments() {
   const list = filtered("payments");
   $("#paymentsList").innerHTML = list.length ? list.slice().reverse().map(p => {
-    const order = state.orders.find(o => o.id === p.orderId);
+    const linkedOrders = paymentOrderIds(p).map(oid => state.orders.find(o => o.id === oid)).filter(Boolean);
+    const orderBadge = linkedOrders.length === 1
+      ? `<span class="badge">اوردر: ${esc(linkedOrders[0].service || linkedOrders[0].details || fmtDate(linkedOrders[0].date))}</span>`
+      : (linkedOrders.length > 1 ? `<span class="badge">مرتبط بـ ${linkedOrders.length} اوردرات</span>` : "");
+    const linkedLine = linkedOrders.length > 1
+      ? `<div class="details pay-linked-list">الاوردرات: ${linkedOrders.map(o => esc((o.service || o.details || "اوردر") + " (" + fmtDate(o.date) + ")")).join(" · ")}</div>`
+      : "";
     return `
     <div class="item pay">
       <div class="top">
@@ -521,11 +557,12 @@ function renderPayments() {
           <div class="meta">
             <span>${fmtDate(p.date)}</span>
             ${p.method ? `<span class="badge">${esc(p.method)}</span>` : ""}
-            ${order ? `<span class="badge">اوردر: ${esc(order.client)}</span>` : ""}
+            ${orderBadge}
           </div>
         </div>
         <div class="amt">${fmtMoney(p.amount)}</div>
       </div>
+      ${linkedLine}
       ${p.details ? `<div class="details">${esc(p.details)}</div>` : ""}
       <div class="actions-inline">
         <button class="btn btn-dark btn-slim" onclick='showPaymentModal("", "", "${p.id}")'>✏️ تعديل</button>
@@ -1566,17 +1603,195 @@ function showOrderModal(id, clientId) {
   toggleNew();
 }
 
+function buildPaymentAllocations(orderIds, amount, excludePayId) {
+  const uniqueIds = [...new Set((orderIds || []).filter(Boolean))];
+  if (!uniqueIds.length) return { orderId: "", allocations: [] };
+  if (uniqueIds.length === 1) {
+    return { orderId: uniqueIds[0], allocations: [{ orderId: uniqueIds[0], amount }] };
+  }
+  const orders = uniqueIds
+    .map(oid => state.orders.find(o => o.id === oid))
+    .filter(Boolean)
+    .sort((a, b) => (a.date > b.date ? 1 : (a.date < b.date ? -1 : 0)));
+  let rem = Math.round(amount * 100) / 100;
+  const allocations = [];
+  for (const o of orders) {
+    if (rem <= 0) break;
+    const need = Math.max(0, Math.round((Number(o.amount) - paidForOrder(o.id, excludePayId)) * 100) / 100);
+    if (need <= 0) continue;
+    const take = Math.min(need, rem);
+    if (take > 0) {
+      allocations.push({ orderId: o.id, amount: Math.round(take * 100) / 100 });
+      rem = Math.round((rem - take) * 100) / 100;
+    }
+  }
+  if (!allocations.length && orders.length) {
+    allocations.push({ orderId: orders[0].id, amount });
+  }
+  return {
+    orderId: allocations.length === 1 ? allocations[0].orderId : "",
+    allocations
+  };
+}
+
+function renderPaymentOrders(cid, preselectIds) {
+  const listEl = $("#pOrdersList");
+  const selAllBtn = $("#pSelectAllOrders");
+  const sumEl = $("#pOrdersSummary");
+  const autoWrap = $("#pAutoApplyWrap");
+  if (!listEl) return;
+  const editId = (window._payModalState && window._payModalState.editId) || "";
+  const preSet = new Set(preselectIds || []);
+  if (!cid) {
+    listEl.innerHTML = `<div class="pay-orders-empty">اختر العميل أولاً لعرض اوردراته</div>`;
+    if (selAllBtn) selAllBtn.style.display = "none";
+    if (sumEl) sumEl.style.display = "none";
+    if (autoWrap) autoWrap.style.display = "none";
+    return;
+  }
+  if (cid === "__other") {
+    listEl.innerHTML = `<div class="pay-orders-empty">الربط بالاوردرات متاح للعملاء المسجلين فقط</div>`;
+    if (selAllBtn) selAllBtn.style.display = "none";
+    if (sumEl) sumEl.style.display = "none";
+    if (autoWrap) autoWrap.style.display = "none";
+    return;
+  }
+  const clientOrders = state.orders
+    .filter(o => o.clientId === cid)
+    .map(o => {
+      const rem = Math.max(0, Math.round((Number(o.amount) - paidForOrder(o.id, editId)) * 100) / 100);
+      return { o, rem };
+    })
+    .filter(x => x.rem > 0 || preSet.has(x.o.id))
+    .sort((a, b) => (a.o.date > b.o.date ? 1 : (a.o.date < b.o.date ? -1 : 0)));
+  if (!clientOrders.length) {
+    listEl.innerHTML = `<div class="pay-orders-empty">لا توجد اوردرات غير مدفوعة لهذا العميل ✓</div>`;
+    if (selAllBtn) selAllBtn.style.display = "none";
+    if (sumEl) sumEl.style.display = "none";
+    if (autoWrap) autoWrap.style.display = "none";
+    return;
+  }
+  listEl.innerHTML = clientOrders.map(({ o, rem }) => {
+    const checked = preSet.has(o.id);
+    const title = o.service || o.details || "اوردر";
+    const sub = o.service && o.details ? ` · ${o.details}` : "";
+    return `
+      <label class="pay-order-item${checked ? " checked" : ""}">
+        <input type="checkbox" class="p-order-cb" value="${o.id}" data-rem="${rem}" ${checked ? "checked" : ""} onchange="onPaymentOrderToggle()">
+        <div class="pay-order-body">
+          <div class="pay-order-top">
+            <span class="pay-order-title">${esc(title)}</span>
+            <span class="pay-order-rem ${rem > 0 ? "due" : "ok"}">${rem > 0 ? "متبقي " + fmtMoney(rem) : "مدفوع كامل"}</span>
+          </div>
+          <div class="pay-order-meta">${fmtDate(o.date)} · الإجمالي ${fmtMoney(o.amount)}${esc(sub)}</div>
+        </div>
+      </label>`;
+  }).join("");
+  if (selAllBtn) selAllBtn.style.display = clientOrders.length > 1 ? "inline-flex" : "none";
+  updatePaymentOrderSummary(!editId && preSet.size > 0);
+}
+
+function updatePaymentOrderSummary(allowAutoFill) {
+  const allCbs = Array.from(document.querySelectorAll(".p-order-cb"));
+  const checkedCbs = allCbs.filter(cb => cb.checked);
+  allCbs.forEach(cb => {
+    const row = cb.closest(".pay-order-item");
+    if (row) row.classList.toggle("checked", cb.checked);
+  });
+  const selAllBtn = $("#pSelectAllOrders");
+  if (selAllBtn && allCbs.length > 1) {
+    selAllBtn.textContent = checkedCbs.length === allCbs.length ? "إلغاء الكل" : "تحديد الكل";
+  }
+  const sumEl = $("#pOrdersSummary");
+  const totalRem = Math.round(checkedCbs.reduce((s, cb) => s + (parseFloat(cb.dataset.rem) || 0), 0) * 100) / 100;
+  if (sumEl) {
+    if (checkedCbs.length > 0) {
+      sumEl.style.display = "flex";
+      sumEl.innerHTML = `
+        <span>المحدد: <b>${checkedCbs.length}</b> ${checkedCbs.length === 1 ? "اوردر" : "اوردرات"} · المتبقي: <b>${fmtMoney(totalRem)}</b></span>
+        ${totalRem > 0 ? `<button type="button" class="mini-link-btn" onclick="fillPaymentAmountFromSelected(${totalRem})">تعبئة المبلغ</button>` : ""}`;
+    } else {
+      sumEl.style.display = "none";
+      sumEl.innerHTML = "";
+    }
+  }
+  const st = window._payModalState || {};
+  const amtInput = $("#pAmount");
+  if (allowAutoFill && !st.editId && amtInput) {
+    const cur = amtInput.value.trim();
+    const isAutoVal = !cur || (st.lastAutoAmount !== null && parseFloat(cur) === st.lastAutoAmount);
+    if (isAutoVal) {
+      if (checkedCbs.length > 0 && totalRem > 0) {
+        amtInput.value = totalRem;
+        st.lastAutoAmount = totalRem;
+      } else if (checkedCbs.length === 0 && st.lastAutoAmount !== null && parseFloat(cur) === st.lastAutoAmount) {
+        amtInput.value = "";
+        st.lastAutoAmount = null;
+      }
+    }
+  }
+  const autoWrap = $("#pAutoApplyWrap");
+  const cid = $("#pClientSelect") ? $("#pClientSelect").value : "";
+  if (autoWrap) {
+    autoWrap.style.display = (!st.editId && cid && cid !== "__other" && allCbs.length > 0 && checkedCbs.length === 0) ? "block" : "none";
+  }
+}
+
+function onPaymentOrderToggle() {
+  updatePaymentOrderSummary(true);
+}
+
+function toggleAllPaymentOrders() {
+  const allCbs = Array.from(document.querySelectorAll(".p-order-cb"));
+  if (!allCbs.length) return;
+  const selectAll = allCbs.some(cb => !cb.checked);
+  allCbs.forEach(cb => { cb.checked = selectAll; });
+  updatePaymentOrderSummary(true);
+}
+
+function fillPaymentAmountFromSelected(val) {
+  const amtInput = $("#pAmount");
+  if (!amtInput) return;
+  amtInput.value = val;
+  if (window._payModalState) window._payModalState.lastAutoAmount = val;
+}
+
+function onPaymentClientChange(preselectIds) {
+  const sel = $("#pClientSelect") ? $("#pClientSelect").value : "";
+  const wrap = $("#pClientWrap");
+  if (wrap) wrap.style.display = sel === "__other" ? "block" : "none";
+  if (window._payModalState && (!preselectIds || !preselectIds.length)) {
+    const amtInput = $("#pAmount");
+    if (amtInput && window._payModalState.lastAutoAmount !== null && parseFloat(amtInput.value) === window._payModalState.lastAutoAmount) {
+      amtInput.value = "";
+      window._payModalState.lastAutoAmount = null;
+    }
+  }
+  renderPaymentOrders(sel, preselectIds || []);
+}
+
 function showPaymentModal(orderId, clientId, payId) {
   const ex = payId ? state.payments.find(x => x.id === payId) : null;
-  const order = ex ? state.orders.find(x => x.id === ex.orderId) : (orderId ? state.orders.find(x => x.id === orderId) : null);
-  const prefill = ex ? ex.client : (order ? order.client : (clientId ? clientName(clientId) : ""));
+  const initialOrderIds = ex ? paymentOrderIds(ex) : (orderId ? [orderId] : []);
+  const firstOrder = initialOrderIds.length ? state.orders.find(x => x.id === initialOrderIds[0]) : null;
+  let prefillCid = clientId || (ex && ex.clientId) || (firstOrder && firstOrder.clientId) || "";
+  if (!prefillCid && ex && ex.client) {
+    const matched = state.clients.find(c => c.name.trim() === ex.client.trim());
+    if (matched) prefillCid = matched.id;
+  }
+  const isCustomClient = !prefillCid && !!(ex && ex.client);
   const methods = ["نقدي", "تحويل بنكي", "شبكة", "آبل باي", "تحصيلات"];
   const mSel = ex ? ex.method : "";
-  const oSel = ex ? ex.orderId : (order ? order.id : "");
-  const prefillCid = clientId || (ex ? ((state.orders.find(x => x.id === (ex.orderId || "")) || {}).clientId || "") : "");
+  const sortedClients = state.clients.slice().sort((a, b) => a.name.localeCompare(b.name, "ar"));
+  const clientOpts = `
+    <option value="">— اختر العميل —</option>
+    ${sortedClients.map(c => `<option value="${c.id}" ${prefillCid === c.id ? "selected" : ""}>${esc(c.name)}${c.phone ? " · " + esc(c.phone) : ""}</option>`).join("")}
+    <option value="__other" ${isCustomClient ? "selected" : ""}>✏️ عميل آخر (كتابة يدوية)</option>`;
+  window._payModalState = { editId: ex ? ex.id : "", lastAutoAmount: null };
   openSheet(`
     <h2>${ico("wallet")} ${ex ? "تعديل الدفعة" : "تسجيل دفعة"}</h2>
-    <div class="field"><label>اسم العميل *</label><input id="pClient" value="${esc(prefill)}" placeholder="مثال: أم محمد"></div>
+    <div class="field"><label>العميل *</label><select id="pClientSelect" onchange="onPaymentClientChange()">${clientOpts}</select></div>
+    <div class="field" id="pClientWrap" style="display:${isCustomClient ? "block" : "none"};"><label>اسم العميل *</label><input id="pClient" value="${esc(isCustomClient ? ex.client : "")}" placeholder="مثال: أم محمد"></div>
     <div class="field"><label>المبلغ *</label><input id="pAmount" type="number" inputmode="decimal" min="0" step="0.01" value="${ex ? ex.amount : ""}" placeholder="0"></div>
     <div class="field-row">
       <div class="field"><label>طريقة الدفع</label><select id="pMethod">
@@ -1585,16 +1800,19 @@ function showPaymentModal(orderId, clientId, payId) {
       </select></div>
       <div class="field"><label>التاريخ</label><input id="pDate" type="date" value="${ex ? ex.date : todayStr()}"></div>
     </div>
-    ${oSel && order
-      ? `<input type="hidden" id="pOrder" value="${oSel}">`
-      : `<div class="field"><label>ربط باوردر (اختياري)</label><select id="pOrder">${orderSelectOptions(oSel)}</select></div>`}
-    <input type="hidden" id="pClientId" value="${prefillCid}">
-    ${prefillCid && !oSel && !ex
-      ? `<div class="field"><label class="autoapply"><input type="checkbox" id="pAutoApply" checked> خصم الدفعة من «متبقي» اوردرات العميل تلقائيًا</label></div>`
-      : ""}
+    <div class="field" id="pOrdersField">
+      <div class="pay-orders-head">
+        <label>ربط باوردر أو أكثر (اختياري)</label>
+        <button type="button" class="mini-link-btn" id="pSelectAllOrders" style="display:none;" onclick="toggleAllPaymentOrders()">تحديد الكل</button>
+      </div>
+      <div id="pOrdersList" class="pay-orders-list"></div>
+      <div id="pOrdersSummary" class="pay-orders-summary" style="display:none;"></div>
+    </div>
+    ${!ex ? `<div class="field" id="pAutoApplyWrap" style="display:none;"><label class="autoapply"><input type="checkbox" id="pAutoApply" checked> خصم الدفعة من «متبقي» اوردرات العميل تلقائيًا</label></div>` : ""}
     <div class="field"><label>ملاحظات</label><input id="pDetails" value="${esc(ex ? ex.details : "")}" placeholder="دفعة مقدمة، دفعة شفهية..."></div>
     <button class="btn btn-primary btn-block" onclick="savePayment('${ex ? ex.id : ""}')">${ex ? "حفظ التعديل" : "حفظ الدفعة"}</button>
   `);
+  onPaymentClientChange(initialOrderIds);
 }
 
 /* ---------- Save / Delete ---------- */
@@ -1640,44 +1858,50 @@ function saveOrder(id) {
 }
 
 function savePayment(id) {
-  const client = $("#pClient").value.trim();
+  const cidSel = $("#pClientSelect") ? $("#pClientSelect").value : "";
+  if (!cidSel) return toast("اختر العميل");
+  let cid = "";
+  let client = "";
+  if (cidSel === "__other") {
+    client = ($("#pClient") ? $("#pClient").value : "").trim();
+    if (!client) return toast("اكتب اسم العميل");
+  } else {
+    cid = cidSel;
+    client = clientName(cid);
+  }
   const amount = parseFloat($("#pAmount").value);
-  if (!client) return toast("اكتب اسم العميل");
   if (!(amount > 0)) return toast("اكتب مبلغ صحيح");
-  const orderId = $("#pOrder") ? $("#pOrder").value : "";
+  const checkedIds = Array.from(document.querySelectorAll(".p-order-cb:checked")).map(cb => cb.value);
   const details = $("#pDetails").value.trim();
   const date = $("#pDate").value || todayStr();
   const method = $("#pMethod").value;
   const finalize = n => { save(); closeSheet(); refresh(); toast(n); };
   if (id) {
     const p = state.payments.find(x => x.id === id);
-    if (p) Object.assign(p, { client, amount, method, date, orderId: orderId || "", details });
+    const { orderId, allocations } = buildPaymentAllocations(checkedIds, amount, id);
+    if (p) Object.assign(p, { client, clientId: cid, amount, method, date, orderId, allocations, details });
     return finalize("تم حفظ التعديل");
   }
-  const cid = $("#pClientId") ? $("#pClientId").value : "";
-  const autoApply = !!($("#pAutoApply") && $("#pAutoApply").checked && cid && !orderId);
-  if (autoApply) {
-    const open = state.orders
-      .filter(o => o.clientId === cid)
-      .map(o => ({ o, paid: paidForOrder(o.id) }))
-      .filter(x => x.paid < Number(x.o.amount))
-      .sort((a, b) => (a.o.date > b.o.date ? 1 : -1));
-    let rem = amount;
-    const created = [];
-    for (const x of open) {
-      if (rem <= 0) break;
-      const need = Number(x.o.amount) - x.paid;
-      const take = Math.min(need, rem);
-      created.push({ id: uid(), client, amount: take, method, date, orderId: x.o.id, details });
-      rem -= take;
-    }
-    state.payments.push(...created);
-    if (rem > 0) state.payments.push({ id: uid(), client, amount: rem, method, date, orderId: "", details });
-    return finalize(created.length
-      ? (created.length === 1 ? "✅ تم تسجيل الدفعة وتخفيض متبقي الاوردر" : `✅ وزّعت الدفعة على ${created.length} اوردرات`)
-      : "تم تسجيل الدفعة");
+  if (checkedIds.length > 0) {
+    const { orderId, allocations } = buildPaymentAllocations(checkedIds, amount, "");
+    state.payments.push({ id: uid(), client, clientId: cid, amount, method, date, orderId, allocations, details });
+    return finalize(allocations.length > 1
+      ? `✅ تم تسجيل الدفعة وربطها بـ ${allocations.length} اوردرات`
+      : "✅ تم تسجيل الدفعة وربطها بالاوردر");
   }
-  state.payments.push({ id: uid(), client, amount, method, date, orderId: orderId || "", details });
+  const autoApply = !!($("#pAutoApply") && $("#pAutoApply").checked && cid);
+  if (autoApply) {
+    const openIds = state.orders
+      .filter(o => o.clientId === cid && paidForOrder(o.id) < Number(o.amount))
+      .sort((a, b) => (a.date > b.date ? 1 : (a.date < b.date ? -1 : 0)))
+      .map(o => o.id);
+    const { orderId, allocations } = buildPaymentAllocations(openIds, amount, "");
+    state.payments.push({ id: uid(), client, clientId: cid, amount, method, date, orderId, allocations, details });
+    return finalize(allocations.length > 1
+      ? `✅ تم تسجيل الدفعة وتوزيعها على ${allocations.length} اوردرات`
+      : (allocations.length === 1 ? "✅ تم تسجيل الدفعة وتخفيض متبقي الاوردر" : "تم تسجيل الدفعة"));
+  }
+  state.payments.push({ id: uid(), client, clientId: cid, amount, method, date, orderId: "", allocations: [], details });
   finalize("تم تسجيل الدفعة");
 }
 
@@ -1716,7 +1940,14 @@ function delOrder(id) {
   const o = state.orders.find(x => x.id === id);
   if (o) putInBin("order", o);
   state.orders = state.orders.filter(x => x.id !== id);
-  state.payments.forEach(p => { if (p.orderId === id) p.orderId = ""; });
+  state.payments.forEach(p => {
+    if (p.orderId === id) p.orderId = "";
+    if (Array.isArray(p.allocations) && p.allocations.length) {
+      p.allocations = p.allocations.filter(a => a.orderId !== id);
+      if (p.allocations.length === 1) p.orderId = p.allocations[0].orderId;
+      else if (p.allocations.length === 0) p.orderId = "";
+    }
+  });
   save();
   refresh();
   toast("تم الحذف");
@@ -2695,7 +2926,7 @@ function buildReport() {
   if (oSum > 0 || d.orders.length) {
     let oLine = "";
     d.orders.forEach((o, i) => {
-      const paid = state.payments.filter(p => p.orderId === o.id).reduce((a, p) => a + (Number(p.amount) || 0), 0);
+      const paid = paidForOrder(o.id);
       oLine += `${i + 1}) ${o.client} — ${fmtMoney(o.amount)}`;
       if (paid > 0) {
         oLine += paid >= Number(o.amount) ? " ✓ مدفوع" : ` (تدفع ${fmtMoney(paid)})`;

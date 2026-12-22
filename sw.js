@@ -1,4 +1,4 @@
-const CACHE = "photographer-ledger-v49";
+const CACHE = "photographer-ledger-v51";
 const FILES = ["index.html", "style.css", "app.js", "jspdf.umd.min.js", "manifest.json", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png", "icons/favicon-32.png"];
 
 self.addEventListener("install", e => {
@@ -21,7 +21,7 @@ self.addEventListener("message", e => {
 
 self.addEventListener("fetch", e => {
   const url = new URL(e.request.url);
-  if (e.request.method !== "GET" || url.origin !== location.origin) return;
+  if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/_vercel/")) return;
   e.respondWith(
     fetch(e.request, { cache: "no-cache" })
       .then(res => {
