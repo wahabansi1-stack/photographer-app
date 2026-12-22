@@ -154,7 +154,7 @@ function toast(msg) {
   clearTimeout(t._timer);
   t._timer = setTimeout(() => t.classList.remove("show"), 2200);
 }
-const APP_VER = "v48";
+const APP_VER = "v49";
 try {
   const av = document.querySelector("#appVer");
   if (av) av.textContent = "الإصدار " + APP_VER;
@@ -1537,12 +1537,117 @@ function delClient(id) {
   toast("تم حذف العميل");
 }
 
+function formatMonthLabelAr(ym) {
+  if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym || "";
+  const [y, m] = ym.split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString("ar-EG-u-nu-latn", { month: "long", year: "numeric" });
+}
+
+function clientOrderMonths(clientId) {
+  const counts = {};
+  ordersOfClient(clientId).forEach(o => {
+    const ym = (o.date || "").slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(ym)) counts[ym] = (counts[ym] || 0) + 1;
+  });
+  return Object.keys(counts)
+    .sort((a, b) => (a < b ? 1 : -1))
+    .map(ym => ({ ym, count: counts[ym], label: formatMonthLabelAr(ym) }));
+}
+
+function filterClientOrdersForPDF(clientId, scope, ym) {
+  const list = ordersOfClient(clientId);
+  if (scope === "month" && ym) {
+    return list.filter(o => (o.date || "").slice(0, 7) === ym);
+  }
+  return list;
+}
+
+function updateClientPDFPreview(clientId) {
+  const scope = (document.querySelector('input[name="pdfScope"]:checked') || {}).value || "all";
+  const mode = (document.querySelector('input[name="pdfAmounts"]:checked') || {}).value || "with";
+  const monthWrap = $("#pdfMonthWrap");
+  if (monthWrap) monthWrap.style.display = scope === "month" ? "block" : "none";
+  document.querySelectorAll(".pdf-opt-card").forEach(card => {
+    const inp = card.querySelector('input[type="radio"]');
+    if (inp) card.classList.toggle("active", inp.checked);
+  });
+  const ym = $("#pdfMonthSelect") ? $("#pdfMonthSelect").value : "";
+  const matched = filterClientOrdersForPDF(clientId, scope, ym);
+  const preview = $("#pdfPreviewBar");
+  const btn = $("#pdfExportRunBtn");
+  if (preview) {
+    const periodTxt = scope === "month" && ym ? formatMonthLabelAr(ym) : "كل الاوردرات";
+    const amtTxt = mode === "without" ? "بدون مبالغ" : "مع المبالغ";
+    preview.textContent = matched.length
+      ? `سيتم تصدير ${matched.length} ${matched.length === 1 ? "اوردر" : "اوردرات"} · ${periodTxt} · ${amtTxt}`
+      : "لا توجد اوردرات مطابقة للاختيار الحالي";
+  }
+  if (btn) btn.disabled = !matched.length;
+}
+
+function runClientPDFExport(clientId) {
+  const c = clientById(clientId);
+  if (!c) { toast("العميل غير موجود"); return; }
+  const scope = (document.querySelector('input[name="pdfScope"]:checked') || {}).value || "all";
+  const mode = (document.querySelector('input[name="pdfAmounts"]:checked') || {}).value || "with";
+  const ym = $("#pdfMonthSelect") ? $("#pdfMonthSelect").value : "";
+  const matched = filterClientOrdersForPDF(clientId, scope, ym);
+  if (!matched.length) { toast("لا توجد اوردرات في هذا الشهر"); return; }
+  const showAmounts = mode !== "without";
+  const title = scope === "month" && ym
+    ? `اوردرات العميل: ${c.name} (${formatMonthLabelAr(ym)})`
+    : `اوردرات العميل: ${c.name}`;
+  const periodTag = scope === "month" && ym ? ym : "";
+  closeSheet();
+  exportOrdersPDF(matched.map(o => o.id), title, { showAmounts, periodTag });
+}
+
 function exportClientPDF(id) {
   const c = clientById(id);
   if (!c) { toast("العميل غير موجود"); return; }
-  const ids = ordersOfClient(id).map(o => o.id);
-  if (!ids.length) { toast("لا يوجد اوردرات لهذا العميل"); return; }
-  exportOrdersPDF(ids, "اوردرات العميل: " + c.name);
+  const allOrders = ordersOfClient(id);
+  if (!allOrders.length) { toast("لا يوجد اوردرات لهذا العميل"); return; }
+  const months = clientOrderMonths(id);
+  const monthOpts = months.map(m =>
+    `<option value="${m.ym}">${esc(m.label)} (${m.count} ${m.count === 1 ? "اوردر" : "اوردرات"})</option>`
+  ).join("");
+  openSheet(`
+    <h2>${ico("file")} تصدير فاتورة PDF</h2>
+    <div class="field"><label>العميل</label><div class="details">${esc(c.name)}${c.phone ? " · " + esc(c.phone) : ""}</div></div>
+    <div class="field">
+      <label>نطاق الاوردرات</label>
+      <div class="pdf-opt-grid">
+        <label class="pdf-opt-card active">
+          <input type="radio" name="pdfScope" value="all" checked onchange="updateClientPDFPreview('${id}')">
+          <span>كل الاوردرات (${allOrders.length})</span>
+        </label>
+        <label class="pdf-opt-card">
+          <input type="radio" name="pdfScope" value="month" ${months.length ? "" : "disabled"} onchange="updateClientPDFPreview('${id}')">
+          <span>شهر محدد</span>
+        </label>
+      </div>
+    </div>
+    <div class="field" id="pdfMonthWrap" style="display:none;">
+      <label>اختر الشهر</label>
+      <select id="pdfMonthSelect" onchange="updateClientPDFPreview('${id}')">${monthOpts}</select>
+    </div>
+    <div class="field">
+      <label>عرض المبالغ في الفاتورة</label>
+      <div class="pdf-opt-grid">
+        <label class="pdf-opt-card active">
+          <input type="radio" name="pdfAmounts" value="with" checked onchange="updateClientPDFPreview('${id}')">
+          <span>مع المبالغ</span>
+        </label>
+        <label class="pdf-opt-card">
+          <input type="radio" name="pdfAmounts" value="without" onchange="updateClientPDFPreview('${id}')">
+          <span>بدون مبالغ</span>
+        </label>
+      </div>
+    </div>
+    <div id="pdfPreviewBar" class="pdf-preview-bar"></div>
+    <button class="btn btn-primary btn-block" id="pdfExportRunBtn" onclick="runClientPDFExport('${id}')">${ico("file")} تصدير PDF</button>
+  `);
+  updateClientPDFPreview(id);
 }
 
 function showOrderModal(id, clientId) {
@@ -2449,7 +2554,8 @@ function pill(ctx, x, y, w, h, text, fg, bg) {
   ctx.fillText(text, x + w / 2, y + h / 2 + 1);
 }
 
-function buildInvoiceCanvas(orders, title) {
+function buildInvoiceCanvas(orders, title, opts) {
+  const showAmounts = !opts || opts.showAmounts !== false;
   const s = state.settings;
   const company = s.company || "دفتر التصوير";
   const oSum = orders.reduce((a, x) => a + (Number(x.amount) || 0), 0);
@@ -2463,13 +2569,18 @@ function buildInvoiceCanvas(orders, title) {
   const INK = "#0f172a", MUT = "#64748b", LINE = "#e8edf5", ALT = "#f7f9fc";
   const IND = "#4f46e5", VIO = "#7c3aed", CYA = "#0891b2", GRN = "#059669", AMB = "#b45309";
 
-  const cols = [
+  const cols = showAmounts ? [
     { key: "num", label: "#", w: 62, align: "center" },
     { key: "date", label: "التاريخ", w: 190, align: "center" },
     { key: "service", label: "الخدمة", w: 250, align: "right" },
     { key: "details", label: "التفاصيل", w: 0, align: "right" },
     { key: "amount", label: "المبلغ", w: 210, align: "center" },
     { key: "status", label: "الحالة", w: 210, align: "center" }
+  ] : [
+    { key: "num", label: "#", w: 68, align: "center" },
+    { key: "date", label: "التاريخ", w: 210, align: "center" },
+    { key: "service", label: "الخدمة", w: 300, align: "right" },
+    { key: "details", label: "التفاصيل", w: 0, align: "right" }
   ];
   const fixedW = cols.reduce((a, c) => a + c.w, 0);
   cols.find(c => c.key === "details").w = contentW - fixedW;
@@ -2522,9 +2633,9 @@ function buildInvoiceCanvas(orders, title) {
     return { cells, h: maxLines * lineH + cellPadV * 2, maxLines };
   });
 
-  const sumH = 108;
+  const sumH = showAmounts ? 108 : 0;
   const rowsH = rows.reduce((a, r) => a + r.h, 0);
-  const estH = bandH + 46 + sumH + 52 + 44 + headerH + rowsH + 150;
+  const estH = bandH + 46 + (showAmounts ? sumH + 52 : 16) + 44 + headerH + rowsH + 150;
   const totalH = Math.max(estH, Math.floor(W * 297 / 210));
 
   const canvas = document.createElement("canvas");
@@ -2561,7 +2672,7 @@ function buildInvoiceCanvas(orders, title) {
   ctx.fillText(title + " — " + company, W - RM, 62);
   ctx.globalAlpha = 0.9;
   setFont(ctx, 24, false);
-  ctx.fillText("دفتر التصوير · مستند مالي", W - RM, 118);
+  ctx.fillText(showAmounts ? "دفتر التصوير · مستند مالي" : "دفتر التصوير · كشف اوردرات", W - RM, 118);
   ctx.globalAlpha = 1;
 
   // شريحة التاريخ (يسار)
@@ -2601,35 +2712,39 @@ function buildInvoiceCanvas(orders, title) {
   }
 
   /* ===== بطاقات الملخّص ===== */
-  const boxW = (contentW - 32) / 3;
-  const summary = [
-    { t: "إجمالي المطلوب", v: fmtMoney(oSum), c: IND, bar: "#4f46e5", bg: "#f5f7ff" },
-    { t: "المدفوع", v: fmtMoney(pSum), c: GRN, bar: "#059669", bg: "#f2fdf7" },
-    { t: "المتبقي", v: fmtMoney(due > 0 ? due : 0), c: due > 0 ? AMB : GRN, bar: due > 0 ? "#f59e0b" : "#059669", bg: due > 0 ? "#fffbeb" : "#f2fdf7" }
-  ];
-  summary.forEach((sm, i) => {
-    const bx = W - RM - boxW - i * (boxW + 16);
-    rrPath(ctx, bx, y, boxW, sumH, 20);
-    ctx.fillStyle = sm.bg;
-    ctx.fill();
-    ctx.strokeStyle = "#e9eef6";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    // شريط لوني جانبي
-    rrPath(ctx, bx + boxW - 8, y + 14, 6, sumH - 28, 3);
-    ctx.fillStyle = sm.bar;
-    ctx.fill();
-    ctx.textAlign = "right";
-    ctx.textBaseline = "top";
-    ctx.fillStyle = MUT;
-    setFont(ctx, 23, false);
-    ctx.fillText(sm.t, bx + boxW - 26, y + 20);
-    ctx.fillStyle = sm.c;
-    setFont(ctx, 32, true);
-    ctx.fillText(sm.v, bx + boxW - 26, y + 52);
-  });
+  if (showAmounts) {
+    const boxW = (contentW - 32) / 3;
+    const summary = [
+      { t: "إجمالي المطلوب", v: fmtMoney(oSum), c: IND, bar: "#4f46e5", bg: "#f5f7ff" },
+      { t: "المدفوع", v: fmtMoney(pSum), c: GRN, bar: "#059669", bg: "#f2fdf7" },
+      { t: "المتبقي", v: fmtMoney(due > 0 ? due : 0), c: due > 0 ? AMB : GRN, bar: due > 0 ? "#f59e0b" : "#059669", bg: due > 0 ? "#fffbeb" : "#f2fdf7" }
+    ];
+    summary.forEach((sm, i) => {
+      const bx = W - RM - boxW - i * (boxW + 16);
+      rrPath(ctx, bx, y, boxW, sumH, 20);
+      ctx.fillStyle = sm.bg;
+      ctx.fill();
+      ctx.strokeStyle = "#e9eef6";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      // شريط لوني جانبي
+      rrPath(ctx, bx + boxW - 8, y + 14, 6, sumH - 28, 3);
+      ctx.fillStyle = sm.bar;
+      ctx.fill();
+      ctx.textAlign = "right";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = MUT;
+      setFont(ctx, 23, false);
+      ctx.fillText(sm.t, bx + boxW - 26, y + 20);
+      ctx.fillStyle = sm.c;
+      setFont(ctx, 32, true);
+      ctx.fillText(sm.v, bx + boxW - 26, y + 52);
+    });
 
-  y += sumH + 46;
+    y += sumH + 46;
+  } else {
+    y += 14;
+  }
 
   /* ===== عنوان القسم ===== */
   ctx.textAlign = "right";
@@ -2743,8 +2858,9 @@ function buildInvoiceCanvas(orders, title) {
     pagePxH: Math.floor(canvas.width * 297 / 210)
   };
 }
-function doExportPDF(orders, title) {
-  const info = buildInvoiceCanvas(orders, title);
+function doExportPDF(orders, title, opts) {
+  const showAmounts = !opts || opts.showAmounts !== false;
+  const info = buildInvoiceCanvas(orders, title, { showAmounts });
   const canvas = info.canvas;
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: "mm", format: "a4" });
@@ -2818,17 +2934,19 @@ function doExportPDF(orders, title) {
     doc.addImage(tmp.toDataURL("image/jpeg", 0.95), "JPEG", 0, 0, pw, ph);
   });
 
-  const name = "اوردر-" + (orders[0] ? orders[0].client : "فاتورة") + (orders.length > 1 ? "-x" + orders.length : "");
+  const periodPart = opts && opts.periodTag ? "-" + opts.periodTag : "";
+  const amtPart = showAmounts ? "" : "-بدون-مبالغ";
+  const name = "اوردر-" + (orders[0] ? orders[0].client : "فاتورة") + periodPart + (orders.length > 1 ? "-x" + orders.length : "") + amtPart;
   toast("يتم إنشاء ملف PDF...");
   setTimeout(() => doc.save(name.replace(/\s+/g, "")), 120);
 }
 
-function exportOrdersPDF(orderIds, title) {
+function exportOrdersPDF(orderIds, title, opts) {
   const orders = ordersForExport(orderIds);
   if (!orders.length) { toast("لا يوجد اوردرات للتصدير"); return; }
   if (typeof window.jspdf === "undefined") {
     toast("جارٍ تحميل مكتبة PDF...");
-    setTimeout(() => exportOrdersPDF(orderIds, title), 400);
+    setTimeout(() => exportOrdersPDF(orderIds, title, opts), 400);
     return;
   }
   // تقسيم تلقائي لتفادي تجاوز حد لوحة الرسم في المتصفح
@@ -2839,7 +2957,7 @@ function exportOrdersPDF(orderIds, title) {
     const t = chunks.length > 1 ? title + " (" + (idx + 1) + "/" + chunks.length + ")" : title;
     setTimeout(() => {
       ensureInvoiceFont().then(() => {
-        try { doExportPDF(c, t); }
+        try { doExportPDF(c, t, opts); }
         catch (e) { toast("تعذر إنشاء PDF: " + (e.message || "خطأ غير معروف")); }
       });
     }, idx * 800);

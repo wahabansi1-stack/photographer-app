@@ -1112,3 +1112,26 @@ nav button.active .ic .ico { stroke-width: 2; }
   background: rgba(245, 158, 11, .12); border-color: rgba(217, 119, 6, .55);
 }
 [data-theme="light"] .pay-order-rem.due { color: #b45309; }
+
+/* Client PDF export options modal */
+.pdf-opt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pdf-opt-card {
+  display: flex !important; align-items: center; justify-content: center; gap: 8px;
+  padding: 11px 10px; border-radius: 14px; background: var(--card);
+  border: 1px solid var(--border); cursor: pointer; margin: 0 !important;
+  font-size: 13px; font-weight: 800; color: var(--text); text-align: center;
+  transition: border-color .15s ease, background .15s ease;
+}
+.pdf-opt-card input[type="radio"] { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; flex: none; }
+.pdf-opt-card.active {
+  border-color: rgba(251, 191, 36, .7);
+  background: rgba(251, 191, 36, .1);
+}
+.pdf-preview-bar {
+  margin: 4px 0 12px; padding: 10px 12px; border-radius: 14px;
+  background: rgba(56, 189, 248, .09); border: 1px solid rgba(56, 189, 248, .26);
+  font-size: 12.5px; font-weight: 700; color: var(--text); text-align: center;
+}
+[data-theme="light"] .pdf-opt-card.active {
+  background: rgba(245, 158, 11, .12); border-color: rgba(217, 119, 6, .55);
+}
