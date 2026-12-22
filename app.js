@@ -154,7 +154,7 @@ function toast(msg) {
   clearTimeout(t._timer);
   t._timer = setTimeout(() => t.classList.remove("show"), 2200);
 }
-const APP_VER = "v50";
+const APP_VER = "v51";
 try {
   const av = document.querySelector("#appVer");
   if (av) av.textContent = "الإصدار " + APP_VER;
@@ -1543,44 +1543,125 @@ function formatMonthLabelAr(ym) {
   return new Date(y, m - 1, 1).toLocaleDateString("ar-EG-u-nu-latn", { month: "long", year: "numeric" });
 }
 
-function clientOrderMonths(clientId) {
-  const counts = {};
-  ordersOfClient(clientId).forEach(o => {
-    const ym = (o.date || "").slice(0, 7);
-    if (/^\d{4}-\d{2}$/.test(ym)) counts[ym] = (counts[ym] || 0) + 1;
-  });
-  return Object.keys(counts)
-    .sort((a, b) => (a < b ? 1 : -1))
-    .map(ym => ({ ym, count: counts[ym], label: formatMonthLabelAr(ym) }));
+function isOrderUnpaid(o) {
+  return (Number(o.amount) || 0) - paidForOrder(o.id) > 0;
 }
 
-function filterClientOrdersForPDF(clientId, scope, ym) {
+function clientOrderMonths(clientId) {
+  const map = {};
+  ordersOfClient(clientId).forEach(o => {
+    const ym = (o.date || "").slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(ym)) return;
+    if (!map[ym]) map[ym] = { ym, count: 0, unpaid: 0, label: formatMonthLabelAr(ym) };
+    map[ym].count++;
+    if (isOrderUnpaid(o)) map[ym].unpaid++;
+  });
+  return Object.keys(map)
+    .sort((a, b) => (a < b ? 1 : -1))
+    .map(ym => map[ym]);
+}
+
+function filterClientOrdersForPDF(clientId, opts) {
+  const o = opts || {};
   const list = ordersOfClient(clientId);
-  if (scope === "month" && ym) {
-    return list.filter(o => (o.date || "").slice(0, 7) === ym);
+  if (o.scope === "unpaid") {
+    return list.filter(isOrderUnpaid);
+  }
+  if (o.scope === "months") {
+    const set = new Set(o.selectedMonths || []);
+    if (!set.size) return [];
+    let res = list.filter(x => set.has((x.date || "").slice(0, 7)));
+    if (o.unpaidOnly) res = res.filter(isOrderUnpaid);
+    return res;
+  }
+  if (o.scope === "orders") {
+    const set = new Set(o.selectedOrderIds || []);
+    if (!set.size) return [];
+    return list.filter(x => set.has(x.id));
   }
   return list;
 }
 
-function updateClientPDFPreview(clientId) {
+function readClientPDFModalOptions() {
   const scope = (document.querySelector('input[name="pdfScope"]:checked') || {}).value || "all";
   const mode = (document.querySelector('input[name="pdfAmounts"]:checked') || {}).value || "with";
-  const monthWrap = $("#pdfMonthWrap");
-  if (monthWrap) monthWrap.style.display = scope === "month" ? "block" : "none";
+  const selectedMonths = Array.from(document.querySelectorAll(".pdf-month-cb:checked")).map(cb => cb.value);
+  const selectedOrderIds = Array.from(document.querySelectorAll(".pdf-order-cb:checked")).map(cb => cb.value);
+  const unpaidOnly = !!($("#pdfMonthsUnpaidOnly") && $("#pdfMonthsUnpaidOnly").checked);
+  return { scope, mode, selectedMonths, selectedOrderIds, unpaidOnly };
+}
+
+function toggleAllPdfMonths(clientId) {
+  const cbs = Array.from(document.querySelectorAll(".pdf-month-cb"));
+  if (!cbs.length) return;
+  const selectAll = cbs.some(cb => !cb.checked);
+  cbs.forEach(cb => { cb.checked = selectAll; });
+  updateClientPDFPreview(clientId);
+}
+
+function toggleAllPdfOrders(clientId) {
+  const cbs = Array.from(document.querySelectorAll(".pdf-order-cb"));
+  if (!cbs.length) return;
+  const selectAll = cbs.some(cb => !cb.checked);
+  cbs.forEach(cb => { cb.checked = selectAll; });
+  updateClientPDFPreview(clientId);
+}
+
+function selectUnpaidPdfOrders(clientId) {
+  const cbs = Array.from(document.querySelectorAll(".pdf-order-cb"));
+  if (!cbs.length) return;
+  cbs.forEach(cb => { cb.checked = cb.dataset.unpaid === "1"; });
+  updateClientPDFPreview(clientId);
+}
+
+function updateClientPDFPreview(clientId) {
+  const opt = readClientPDFModalOptions();
+  const monthsWrap = $("#pdfMonthsWrap");
+  const ordersWrap = $("#pdfOrdersWrap");
+  if (monthsWrap) monthsWrap.style.display = opt.scope === "months" ? "block" : "none";
+  if (ordersWrap) ordersWrap.style.display = opt.scope === "orders" ? "block" : "none";
+
   document.querySelectorAll(".pdf-opt-card").forEach(card => {
     const inp = card.querySelector('input[type="radio"]');
     if (inp) card.classList.toggle("active", inp.checked);
   });
-  const ym = $("#pdfMonthSelect") ? $("#pdfMonthSelect").value : "";
-  const matched = filterClientOrdersForPDF(clientId, scope, ym);
+  document.querySelectorAll(".pdf-month-cb").forEach(cb => {
+    const row = cb.closest(".pdf-month-item");
+    if (row) row.classList.toggle("checked", cb.checked);
+  });
+  document.querySelectorAll(".pdf-order-cb").forEach(cb => {
+    const row = cb.closest(".pay-order-item");
+    if (row) row.classList.toggle("checked", cb.checked);
+  });
+
+  const allMonthsCbs = Array.from(document.querySelectorAll(".pdf-month-cb"));
+  const mAllBtn = $("#pdfSelectAllMonthsBtn");
+  if (mAllBtn && allMonthsCbs.length > 1) {
+    mAllBtn.textContent = allMonthsCbs.every(cb => cb.checked) ? "إلغاء الكل" : "تحديد الكل";
+  }
+  const allOrderCbs = Array.from(document.querySelectorAll(".pdf-order-cb"));
+  const oAllBtn = $("#pdfSelectAllOrdersBtn");
+  if (oAllBtn && allOrderCbs.length > 1) {
+    oAllBtn.textContent = allOrderCbs.every(cb => cb.checked) ? "إلغاء الكل" : "تحديد الكل";
+  }
+
+  const matched = filterClientOrdersForPDF(clientId, opt);
   const preview = $("#pdfPreviewBar");
   const btn = $("#pdfExportRunBtn");
   if (preview) {
-    const periodTxt = scope === "month" && ym ? formatMonthLabelAr(ym) : "كل الاوردرات";
-    const amtTxt = mode === "without" ? "بدون مبالغ" : "مع المبالغ";
+    let scopeTxt = "كل الاوردرات";
+    if (opt.scope === "unpaid") scopeTxt = "غير المدفوعة فقط";
+    else if (opt.scope === "months") {
+      if (!opt.selectedMonths.length) scopeTxt = "اختر شهراً واحداً على الأقل";
+      else if (opt.selectedMonths.length === 1) scopeTxt = formatMonthLabelAr(opt.selectedMonths[0]) + (opt.unpaidOnly ? " (غير مدفوعة)" : "");
+      else scopeTxt = `${opt.selectedMonths.length} أشهر محددة` + (opt.unpaidOnly ? " (غير مدفوعة)" : "");
+    } else if (opt.scope === "orders") {
+      scopeTxt = opt.selectedOrderIds.length ? "اوردرات محددة" : "اختر اوردراً واحداً على الأقل";
+    }
+    const amtTxt = opt.mode === "without" ? "بدون مبالغ" : "مع المبالغ";
     preview.textContent = matched.length
-      ? `سيتم تصدير ${matched.length} ${matched.length === 1 ? "اوردر" : "اوردرات"} · ${periodTxt} · ${amtTxt}`
-      : "لا توجد اوردرات مطابقة للاختيار الحالي";
+      ? `سيتم تصدير ${matched.length} ${matched.length === 1 ? "اوردر" : "اوردرات"} · ${scopeTxt} · ${amtTxt}`
+      : `لا توجد اوردرات مطابقة (${scopeTxt})`;
   }
   if (btn) btn.disabled = !matched.length;
 }
@@ -1588,16 +1669,27 @@ function updateClientPDFPreview(clientId) {
 function runClientPDFExport(clientId) {
   const c = clientById(clientId);
   if (!c) { toast("العميل غير موجود"); return; }
-  const scope = (document.querySelector('input[name="pdfScope"]:checked') || {}).value || "all";
-  const mode = (document.querySelector('input[name="pdfAmounts"]:checked') || {}).value || "with";
-  const ym = $("#pdfMonthSelect") ? $("#pdfMonthSelect").value : "";
-  const matched = filterClientOrdersForPDF(clientId, scope, ym);
-  if (!matched.length) { toast("لا توجد اوردرات في هذا الشهر"); return; }
-  const showAmounts = mode !== "without";
-  const title = scope === "month" && ym
-    ? `اوردرات العميل: ${c.name} (${formatMonthLabelAr(ym)})`
-    : `اوردرات العميل: ${c.name}`;
-  const periodTag = scope === "month" && ym ? ym : "";
+  const opt = readClientPDFModalOptions();
+  const matched = filterClientOrdersForPDF(clientId, opt);
+  if (!matched.length) { toast("اختر اوردر واحد على الأقل للتصدير"); return; }
+  const showAmounts = opt.mode !== "without";
+  let title = `اوردرات العميل: ${c.name}`;
+  let periodTag = "";
+  if (opt.scope === "unpaid") {
+    title = `اوردرات غير مدفوعة: ${c.name}`;
+    periodTag = "غير-مدفوعة";
+  } else if (opt.scope === "months") {
+    if (opt.selectedMonths.length === 1) {
+      title = `اوردرات العميل: ${c.name} (${formatMonthLabelAr(opt.selectedMonths[0])}${opt.unpaidOnly ? " - غير مدفوعة" : ""})`;
+      periodTag = opt.selectedMonths[0] + (opt.unpaidOnly ? "-غير-مدفوعة" : "");
+    } else {
+      title = `اوردرات العميل: ${c.name} (${opt.selectedMonths.length} أشهر${opt.unpaidOnly ? " - غير مدفوعة" : ""})`;
+      periodTag = opt.selectedMonths.length + "-أشهر" + (opt.unpaidOnly ? "-غير-مدفوعة" : "");
+    }
+  } else if (opt.scope === "orders") {
+    title = `اوردرات مختارة: ${c.name}`;
+    periodTag = "مختارة";
+  }
   closeSheet();
   exportOrdersPDF(matched.map(o => o.id), title, { showAmounts, periodTag });
 }
@@ -1607,29 +1699,78 @@ function exportClientPDF(id) {
   if (!c) { toast("العميل غير موجود"); return; }
   const allOrders = ordersOfClient(id);
   if (!allOrders.length) { toast("لا يوجد اوردرات لهذا العميل"); return; }
+  const unpaidCount = allOrders.filter(isOrderUnpaid).length;
   const months = clientOrderMonths(id);
-  const monthOpts = months.map(m =>
-    `<option value="${m.ym}">${esc(m.label)} (${m.count} ${m.count === 1 ? "اوردر" : "اوردرات"})</option>`
-  ).join("");
+  const sortedOrders = allOrders.slice().sort((a, b) => (a.date < b.date ? 1 : (a.date > b.date ? -1 : 0)));
+
+  const monthsHtml = months.map((m, idx) => `
+    <label class="pdf-month-item${idx === 0 ? " checked" : ""}">
+      <input type="checkbox" class="pdf-month-cb" value="${m.ym}" ${idx === 0 ? "checked" : ""} onchange="updateClientPDFPreview('${id}')">
+      <div class="pdf-month-body">
+        <span class="pdf-month-title">${esc(m.label)}</span>
+        <span class="pdf-month-meta">${m.count} ${m.count === 1 ? "اوردر" : "اوردرات"}${m.unpaid > 0 ? ` · ${m.unpaid} غير مدفوع` : " · مدفوعة"}</span>
+      </div>
+    </label>`).join("");
+
+  const ordersHtml = sortedOrders.map(o => {
+    const rem = Math.max(0, Math.round(((Number(o.amount) || 0) - paidForOrder(o.id)) * 100) / 100);
+    const unpaid = rem > 0;
+    const title = o.service || o.details || "اوردر";
+    const sub = o.service && o.details ? ` · ${o.details}` : "";
+    return `
+      <label class="pay-order-item">
+        <input type="checkbox" class="pdf-order-cb" value="${o.id}" data-unpaid="${unpaid ? "1" : "0"}" onchange="updateClientPDFPreview('${id}')">
+        <div class="pay-order-body">
+          <div class="pay-order-top">
+            <span class="pay-order-title">${esc(title)}</span>
+            <span class="pay-order-rem ${unpaid ? "due" : "ok"}">${unpaid ? "متبقي " + fmtMoney(rem) : "مدفوع كامل"}</span>
+          </div>
+          <div class="pay-order-meta">${fmtDate(o.date)} · الإجمالي ${fmtMoney(o.amount)}${esc(sub)}</div>
+        </div>
+      </label>`;
+  }).join("");
+
   openSheet(`
     <h2>${ico("file")} تصدير فاتورة PDF</h2>
     <div class="field"><label>العميل</label><div class="details">${esc(c.name)}${c.phone ? " · " + esc(c.phone) : ""}</div></div>
     <div class="field">
-      <label>نطاق الاوردرات</label>
+      <label>اختر الاوردرات المطلوبة</label>
       <div class="pdf-opt-grid">
         <label class="pdf-opt-card active">
           <input type="radio" name="pdfScope" value="all" checked onchange="updateClientPDFPreview('${id}')">
           <span>كل الاوردرات (${allOrders.length})</span>
         </label>
+        <label class="pdf-opt-card${unpaidCount ? "" : " disabled"}">
+          <input type="radio" name="pdfScope" value="unpaid" ${unpaidCount ? "" : "disabled"} onchange="updateClientPDFPreview('${id}')">
+          <span>غير المدفوعة (${unpaidCount})</span>
+        </label>
+        <label class="pdf-opt-card${months.length ? "" : " disabled"}">
+          <input type="radio" name="pdfScope" value="months" ${months.length ? "" : "disabled"} onchange="updateClientPDFPreview('${id}')">
+          <span>أشهر محددة</span>
+        </label>
         <label class="pdf-opt-card">
-          <input type="radio" name="pdfScope" value="month" ${months.length ? "" : "disabled"} onchange="updateClientPDFPreview('${id}')">
-          <span>شهر محدد</span>
+          <input type="radio" name="pdfScope" value="orders" onchange="updateClientPDFPreview('${id}')">
+          <span>اوردرات محددة</span>
         </label>
       </div>
     </div>
-    <div class="field" id="pdfMonthWrap" style="display:none;">
-      <label>اختر الشهر</label>
-      <select id="pdfMonthSelect" onchange="updateClientPDFPreview('${id}')">${monthOpts}</select>
+    <div class="field" id="pdfMonthsWrap" style="display:none;">
+      <div class="pay-orders-head">
+        <label>حدد شهر أو أكثر</label>
+        ${months.length > 1 ? `<button type="button" class="mini-link-btn" id="pdfSelectAllMonthsBtn" onclick="toggleAllPdfMonths('${id}')">تحديد الكل</button>` : ""}
+      </div>
+      <div class="pdf-months-list">${monthsHtml}</div>
+      ${unpaidCount ? `<label class="autoapply pdf-sub-check"><input type="checkbox" id="pdfMonthsUnpaidOnly" onchange="updateClientPDFPreview('${id}')"> غير المدفوعة فقط ضمن الأشهر المحددة</label>` : ""}
+    </div>
+    <div class="field" id="pdfOrdersWrap" style="display:none;">
+      <div class="pay-orders-head">
+        <label>حدد الاوردرات المطلوبة</label>
+        <div class="pdf-quick-btns">
+          ${unpaidCount ? `<button type="button" class="mini-link-btn" onclick="selectUnpaidPdfOrders('${id}')">غير المدفوعة</button>` : ""}
+          ${sortedOrders.length > 1 ? `<button type="button" class="mini-link-btn" id="pdfSelectAllOrdersBtn" onclick="toggleAllPdfOrders('${id}')">تحديد الكل</button>` : ""}
+        </div>
+      </div>
+      <div class="pay-orders-list">${ordersHtml}</div>
     </div>
     <div class="field">
       <label>عرض المبالغ في الفاتورة</label>
